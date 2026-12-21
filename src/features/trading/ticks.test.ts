@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createHistory, createNextTick, nextRandom } from './ticks'
+import { createHistory, createNextTick, marketStats, nextRandom } from './ticks'
 
 describe('value generator', () => {
   it('repeats the sequence for the same seed', () => {
@@ -22,4 +22,12 @@ describe('value generator', () => {
     expect(result.tick.time).toBe(2)
     expect(result.tick.value).toBeGreaterThan(0)
   })
+})
+
+it('uses only the last 60 quotes for the price change and range', () => {
+  const ticks = Array.from({ length: 80 }, (_, time) => ({ time, value: 100 }))
+  ticks[19].value = 400
+  ticks[20].value = 200
+  ticks[79].value = 180
+  expect(marketStats(ticks)).toEqual({ current: 180, high: 200, low: 100, change: -10 })
 })

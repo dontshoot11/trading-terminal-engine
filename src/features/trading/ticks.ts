@@ -36,3 +36,15 @@ export const createNextTick = (
     tick: { time: Math.floor(time / 1000), value },
   }
 }
+
+/** Summarize the latest 60 quotes in a non-empty market history. */
+export function marketStats(ticks: Tick[]) {
+  const values = ticks.slice(-60).map((tick) => tick.value)
+  const current = values.at(-1)!
+  return {
+    current,
+    change: ((current - values[0]) / values[0]) * 100,
+    high: Math.max(...values),
+    low: Math.min(...values),
+  }
+}

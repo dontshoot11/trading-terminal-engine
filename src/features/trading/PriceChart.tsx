@@ -7,11 +7,13 @@ import {
   CandlestickSeries,
   ColorType,
   CrosshairMode,
+  LineStyle,
   createChart,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts'
+import { TICK_INTERVAL_MS } from '../../shared/config'
 import type { Tick, Trade } from '../../shared/types'
 
 interface PriceChartProps {
@@ -21,6 +23,8 @@ interface PriceChartProps {
 
 export function PriceChart({ ticks, activeTrade }: PriceChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const previousTicks = useRef<Tick[]>([])
+  const displayedPrice = useRef(0)
   const chartRef = useRef<IChartApi | null>(null)
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
 
@@ -28,9 +32,17 @@ export function PriceChart({ ticks, activeTrade }: PriceChartProps) {
     if (!containerRef.current) return
     const chart = createChart(containerRef.current, {
       autoSize: true,
+      localization: {
+        locale: 'ru-RU',
+        priceFormatter: new Intl.NumberFormat('ru-RU', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+          useGrouping: false,
+        }).format,
+      },
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: '#99a6ac',
+        textColor: '#66718a',
         fontFamily: 'Inter, system-ui, sans-serif',
       },
       grid: {
@@ -53,44 +65,79 @@ export function PriceChart({ ticks, activeTrade }: PriceChartProps) {
     })
     chartRef.current = chart
     seriesRef.current = series
-    return () => chart.remove()
+    return () => {
+      seriesRef.current = null
+      previousTicks.current = []
+      chart.remove()
+    }
   }, [])
 
   useEffect(() => {
-    seriesRef.current?.setData(
-      ticks.map((tick, index) => {
-        const open = index === 0 ? tick.value : ticks[index - 1].value
-        const close = tick.value
-        const body = Math.abs(close - open)
-        const wick = Math.max(body * 0.45, close * 0.00008)
-        const variation = 0.75 + (index % 4) * 0.12
-        return {
-          time: tick.time as UTCTimestamp,
-          open,
-          high: Math.max(open, close) + wick * variation,
-          low: Math.min(open, close) - wick * (1.3 - variation / 2),
-          close,
-        }
-      }),
-    )
-    // The rolling window is a fixed size, so refit on every update: with the
-    // default bar spacing the candles would only cover part of a wide container.
-    chartRef.current?.timeScale().fitContent()
+    const series = seriesRef.current
+    if (!series) return
+    const candle = (tick: Tick, index: number, close: number) => {
+      const open = index === 0 ? tick.value : ticks[index - 1].value
+      const body = Math.abs(close - open)
+      const wick = Math.max(body * 0.45, close * 0.00008)
+      const variation = 0.75 + (index % 4) * 0.12
+      return {
+        time: tick.time as UTCTimestamp,
+        open,
+        high: Math.max(open, close) + wick * variation,
+        low: Math.min(open, close) - wick * (1.3 - variation / 2),
+        close,
+      }
+    }
+    const last = ticks.at(-1)!
+    const previous = previousTicks.current
+    previousTicks.current = ticks
+    // Older tick objects are shared only within the same instrument.
+    const replacing = ticks.length > 1 && ticks.at(-2) === previous.at(-2)
+    const appending = ticks.at(-2) === previous.at(-1) && previous.length > 0
+    const animate =
+      (replacing || appending) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const startPrice = animate
+      ? replacing
+        ? displayedPrice.current
+        : ticks.at(-2)!.value
+      : last.value
+    displayedPrice.current = startPrice
+    if (!replacing) {
+      series.setData(
+        ticks.map((tick, i) => candle(tick, i, tick === last ? startPrice : tick.value)),
+      )
+      chartRef.current?.timeScale().fitContent()
+    }
+    if (startPrice === last.value) {
+      if (replacing) series.update(candle(last, ticks.length - 1, last.value))
+      return
+    }
+
+    const start = performance.now()
+    let frame: number
+    const draw = (time: number) => {
+      const progress = Math.min(1, Math.max(0, (time - start) / TICK_INTERVAL_MS))
+      const close = startPrice + (last.value - startPrice) * progress
+      displayedPrice.current = close
+      series.update(candle(last, ticks.length - 1, close))
+      if (progress < 1) frame = requestAnimationFrame(draw)
+    }
+    frame = requestAnimationFrame(draw)
+    return () => cancelAnimationFrame(frame)
   }, [ticks])
   useEffect(() => {
     const series = seriesRef.current
-    if (!series) return
-    const lines = series.priceLines()
-    lines.forEach((line) => series.removePriceLine(line))
-    if (activeTrade) {
-      series.createPriceLine({
-        price: activeTrade.openPrice,
-        color: '#ffd166',
-        lineWidth: 1,
-        lineStyle: 2,
-        axisLabelVisible: true,
-        title: 'Вход',
-      })
+    if (!series || !activeTrade) return
+    const entryLine = series.createPriceLine({
+      price: activeTrade.openPrice,
+      color: '#ffd166',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: 'Вход',
+    })
+    return () => {
+      if (seriesRef.current === series) series.removePriceLine(entryLine)
     }
   }, [activeTrade])
 
